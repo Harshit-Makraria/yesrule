@@ -2,10 +2,41 @@
 
 <p align="center">
 <b>An approval layer for AI agents that learns rules from your own decisions.</b><br>
-<img alt="tests" src="https://img.shields.io/badge/tests-89%20passing-2f45ff"> <img alt="fuzz" src="https://img.shields.io/badge/property%20test-500k%20cases%2C%200%20failures-141518"> <img alt="python" src="https://img.shields.io/badge/python-3.13-141518"> <img alt="license" src="https://img.shields.io/badge/license-MIT-141518">
+<a href="https://github.com/Harshit-Makraria/yesrule/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/Harshit-Makraria/yesrule/actions/workflows/ci.yml/badge.svg"></a> <img alt="tests" src="https://img.shields.io/badge/tests-89%20passing-2f45ff"> <img alt="fuzz" src="https://img.shields.io/badge/property%20test-500k%20cases%2C%200%20failures-141518"> <img alt="python" src="https://img.shields.io/badge/python-3.13-141518"> <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-MIT-141518"></a> <img alt="MCP" src="https://img.shields.io/badge/MCP-server-2f45ff">
 </p>
 
+<p align="center"><a href="#60-second-quick-start">Quick start</a> · <a href="#how-it-works-in-one-story">How it works</a> · <a href="#integrations">Integrations</a> · <a href="#how-rule-learning-works">Rule learning</a> · <a href="#faq-and-limitations">FAQ</a> · <a href="#contributing">Contributing</a></p>
+
 Your agents (Claude Code, n8n workflows, MCP clients, voice agents, your own Python code) ask before doing anything risky. You answer from Telegram, Slack or the web inbox. After you've said yes to the same kind of thing enough times, Yesrule **proposes a rule**, backtests it against everything you've ever denied, and, once you accept it, approves those requests for you **with a receipt** showing why.
+
+<!-- TODO(Harshit): record a 20-30 s demo GIF (docs/img/demo.gif) and put it here, above the screenshot.
+     Suggested script: `yesrule demo` + `yesrule mine` in a terminal -> open the Rules page -> press Accept on R-1
+     -> send one matching request -> it is auto-approved with a receipt -> click "Wrong" -> the rule pauses. -->
+
+## Why Yesrule
+
+- **Stop answering the same question 60 times.** Yesrule learns approve-rules from your own past decisions and proposes them with the evidence; nothing is applied until you press Accept.
+- **Never hand over the risky ones.** Hard lines and high-risk requests always go to a person, and no learned rule can override that (checked by a 500,000-case property test).
+- **Proof for every automatic yes.** Each auto-approval carries a receipt (which rule, learned from which decisions, accepted by whom) and lands in a SHA-256 hash-chained audit log.
+
+## 60-second quick start
+
+Needs Docker:
+
+```bash
+git clone https://github.com/Harshit-Makraria/yesrule && cd yesrule
+docker compose up            # builds the dashboard + engine -> http://localhost:8787
+```
+
+Or, without Docker, see a rule get learned from demo data in three commands (needs Python 3.13+ and [uv](https://docs.astral.sh/uv/)):
+
+```bash
+cd engine && uv sync
+uv run yesrule demo          # seeds 205 decisions from 30 days of realistic agency data
+uv run yesrule mine          # -> R-1: send_email on n8n for acme-dental {approvals: 60, denials: 0, wilson_lower_bound: 0.94, ...}
+```
+
+Then wire up Claude Code with `uv run yesrule install claude-code --dry-run` (see [Integrations](#integrations)).
 
 <p align="center"><img src="docs/img/rules.png" alt="Rules learned from your decisions" width="860"></p>
 
@@ -26,6 +57,26 @@ The result: you stop answering the same question 60 times, and you never hand ov
 |---|---|---|
 | <img src="docs/img/inbox.png" width="300"> | <img src="docs/img/history.png" width="300"> | <img src="docs/img/mobile.png" width="140"> |
 
+```mermaid
+flowchart LR
+    A[Agent: Claude Code / n8n / MCP / SDK] -->|POST /v1/requests| Y[Yesrule engine]
+    Y --> R[Risk score + reasons]
+    R --> HL{Hard line?}
+    HL -->|yes| P[Ask a person: Telegram / Slack / web]
+    HL -->|no| DR{Deny rule?}
+    DR -->|yes| D[Auto-deny]
+    DR -->|no| HR{High risk?}
+    HR -->|yes| P
+    HR -->|no| AR{Accepted approve rule?}
+    AR -->|yes| OK[Auto-approve + receipt]
+    AR -->|no| P
+    P --> M[Miner proposes rules from your decisions]
+    M -->|you press Accept| AR
+    Y -.every step.-> L[(Hash-chained audit log)]
+```
+
+<details><summary>Plain-text version</summary>
+
 ```
 agent ──► Yesrule ──► risk score + reasons ──► hard line?  → ask a person
                                           ├──► deny rule?  → auto-deny
@@ -34,6 +85,8 @@ agent ──► Yesrule ──► risk score + reasons ──► hard line?  →
                                           └──► otherwise   → ask a person (Telegram / Slack / web)
                          every step ──► tamper-evident hash-chained audit log
 ```
+
+</details>
 
 ## Why it's different
 
@@ -46,13 +99,9 @@ agent ──► Yesrule ──► risk score + reasons ──► hard line?  →
 | Tamper-evident audit log | ✅ SHA-256 chain, `yesrule audit verify` | rarely |
 | Self-hosted, no LLM in the decision path | ✅ decisions are deterministic | often SaaS |
 
-## Quick start
+## Run from source
 
-```bash
-docker compose up            # builds the dashboard + engine → http://localhost:8787
-```
-
-Or run it from source:
+Full setup with the dashboard:
 
 ```bash
 cd dashboard && npm ci && npm run build      # React app → served by the engine
@@ -63,6 +112,17 @@ uv run yesrule serve         # dashboard + API on http://localhost:8787 (OpenAPI
 ```
 
 Working on the dashboard: `npm run dev` in `dashboard/` (hot reload on :5173, API proxied to the engine on :8787).
+
+## Integrations
+
+| Integration | How |
+|---|---|
+| Claude Code | `yesrule install claude-code` adds PreToolUse/PostToolUse hooks |
+| n8n | community node in `integrations/n8n-nodes-yesrule` (Approved / Denied outputs) |
+| MCP clients (Claude Desktop, Cursor, Codex, ...) | `yesrule mcp` over stdio |
+| Python | `yesrule.sdk.Yesrule` with a `@guard` decorator |
+| Anything else | REST API, OpenAPI docs at `/docs` |
+| Telegram / Slack | set the `YESRULE_TELEGRAM_*` / `YESRULE_SLACK_*` variables from `.env.example` |
 
 ### Claude Code
 ```bash
@@ -174,4 +234,26 @@ integrations/n8n-nodes-yesrule/   n8n community node (TypeScript)
 docs/OVERVIEW.md · docs/BUILD_LOG.md
 ```
 
-MIT licensed.
+## FAQ and limitations
+
+**Does an LLM decide anything?** No. Risk scoring, rule matching and rule mining are deterministic pure functions in `engine/src/yesrule/core/`.
+
+**Can a learned rule approve something risky?** No. Hard lines and high-risk requests are checked before approve rules, and the property test asserts this on every run.
+
+**What happens if the engine is down?** The Claude Code hook falls back to Claude Code's normal permission prompt; it never silently allows.
+
+**Where is data stored?** SQLite (`yesrule.db`) by default; set `YESRULE_DATABASE_URL` for Postgres.
+
+Current limitations:
+- Python 3.13+ is required for the engine.
+- The n8n node is installed from this repo; it is not yet published to npm.
+- It is self-hosted only; there is no hosted version.
+- Rules need history: a group qualifies only after at least 10 approvals over 2+ days (use `yesrule import` to bring past decisions).
+
+## Contributing
+
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and the safety invariants every change must keep. Look for issues labelled `good first issue`; good starting points are new risk reasons in `core/risk.py`, more importer formats in `importer.py`, and new notification channels in `channels.py`.
+
+## License
+
+[MIT](LICENSE)
